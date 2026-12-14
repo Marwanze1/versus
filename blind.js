@@ -172,11 +172,20 @@ function btOpenPeer(G) {
   });
 }
 const btSend = (conn, obj) => { try { if (conn && conn.open) conn.send(obj); } catch { } };
+// l'hôte exclut un joueur : il est prévenu, déconnecté, et ne peut plus revenir dans ce salon
+function btKick(pid) {
+  const G = bt.G; if (!G || pid === 'host') return;
+  (G.banned ||= new Set()).add(pid);
+  const c = G.conns.get(pid); G.conns.delete(pid); G.players.delete(pid);
+  if (c) { btSend(c, { t: 'kick' }); setTimeout(() => { try { c.close(); } catch { } }, 500); }
+  btUpdateHost(true); btBroadcast(); btCheckAllDone();
+}
 
 function btOnMsg(conn, m) {
   const G = bt.G; if (!G || !m || typeof m !== 'object') return;
   if (m.t === 'join') {
     const pid = String(m.pid || '').slice(0, 40); if (!pid || pid === 'host') return;
+    if (G.banned?.has(pid)) return btSend(conn, { t: 'kick' });
     let name = String(m.name || '').trim().slice(0, 20) || 'Joueur';
     let p = G.players.get(pid);
     if (!p) {
@@ -517,7 +526,7 @@ const btPlayers = () => [...bt.G.players.values()];
 function playersChips() {
   const pl = btPlayers();
   if (!pl.length) return '<p class="hint">Personne pour l’instant…</p>';
-  return `<ul class="bt-plist">${pl.map(p => `<li class="${p.connected ? '' : 'off'}"><span class="av" style="--h:${hash(p.name) % 360}">${esc(initials(p.name))}</span>${esc(p.name)}${p.pid === 'host' ? ' 👑' : ''}</li>`).join('')}</ul>`;
+  return `<ul class="bt-plist">${pl.map(p => `<li class="${p.connected ? '' : 'off'}"><span class="av" style="--h:${hash(p.name) % 360}">${esc(initials(p.name))}</span>${esc(p.name)}${p.pid === 'host' ? ' 👑' : `<button class="kick" data-action="bt-kick" data-id="${esc(p.pid)}" title="Exclure ${esc(p.name)}" aria-label="Exclure ${esc(p.name)}">✕</button>`}</li>`).join('')}</ul>`;
 }
 function hostView() {
   const G = bt.G, s = G.s, pl = btPlayers(), st = btPublicState();
@@ -633,6 +642,9 @@ function btPlayerConnect() {
       if (m.titleTxt) P.found = { ...P.found, t: { txt: m.titleTxt } };
       if (m.artistTxt) P.found = { ...P.found, a: { txt: m.artistTxt } };
       btPatchPlayer();
+    } else if (m.t === 'kick') {
+      Object.assign(P, { left: true, state: null, status: 'error', error: 'L’hôte t’a exclu de la partie.' });
+      btPAudio.pause(); try { P.peer.destroy(); } catch { } render();
     }
   });
   conn.on('close', () => {
@@ -746,6 +758,7 @@ function blindAction(action, a) {
     case 'bt-solo': btNewGame(false); return true;
     case 'bt-join': btJoin($('#btJoinCode')?.value, $('#btJoinName')?.value); return true;
     case 'bt-leave': btLeave(); return true;
+    case 'bt-kick': btKick(a.dataset.id); return true;
     case 'bt-start': btStart(); return true;
     case 'bt-next': {
       const G = bt.G; if (!G) return true;

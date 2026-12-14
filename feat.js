@@ -31,18 +31,26 @@ const PRESETS = [
 ];
 
 /* ---------- Photos (Wikipédia, gratuit, sans clé) : une requête par élément, gardée en cache ---------- */
-const IMG_KEY = 'versus.imgs';
+const IMG_KEY = 'versus.imgs2';   // v2 : photos vérifiées (l'ancien cache contenait des photos du mauvais article)
+try { localStorage.removeItem('versus.imgs'); } catch { }
 let imgCache = {}; try { imgCache = JSON.parse(localStorage.getItem(IMG_KEY)) || {}; } catch { }
 const imgSave = () => { try { localStorage.setItem(IMG_KEY, JSON.stringify(imgCache)); } catch { } };
 let imgChain = Promise.resolve(); const imgWait = {};
-function imgGet(q) {
+const imgWords = s => ' ' + String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/&/g, ' ')
+  .split(/[^a-z0-9]+/).filter(w => w && w !== 'et' && w !== 'and').join(' ') + ' ';
+/* Cherche l'article Wikipédia de q et ne garde sa photo que si le titre de l'article contient le nom attendu (must) :
+   « Gazo rappeur » ne doit pas renvoyer la photo de PLK. Wikipédia FR d'abord, puis EN (qui a les pochettes et affiches).
+   → URL, '' (rien de fiable trouvé) ou null (erreur réseau : on réessaiera plus tard). */
+async function wikiImg(lang, q, must) {
+  const r = await fetch(`https://${lang}.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=6&prop=pageimages&piprop=thumbnail&pithumbsize=300&pilicense=any&gsrsearch=` + encodeURIComponent(q));
+  const pages = Object.values((await r.json()).query?.pages || {}).sort((a, b) => a.index - b.index), m = imgWords(must);
+  return pages.find(p => p.thumbnail && imgWords(p.title).includes(m))?.thumbnail.source || '';
+}
+function imgGet(q, must = q) {
   if (q in imgCache) return Promise.resolve(imgCache[q]);
   return imgWait[q] || (imgWait[q] = imgChain = imgChain.then(async () => {
-    let u = '';
-    try {
-      const r = await fetch('https://fr.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=1&prop=pageimages&piprop=thumbnail&pithumbsize=300&gsrsearch=' + encodeURIComponent(q));
-      const j = await r.json(); u = Object.values(j.query?.pages || {})[0]?.thumbnail?.source || ''; imgCache[q] = u; imgSave();
-    } catch { }   // pas de cache en cas d'erreur réseau : on réessaiera
+    let u = null;
+    try { u = await wikiImg('fr', q, must) || await wikiImg('en', q, must); imgCache[q] = u; imgSave(); } catch { }
     delete imgWait[q]; return u;
   }));
 }
@@ -50,19 +58,20 @@ const PQ = { 'rapfr-artistes': '{t} rappeur', 'rapfr-classiques': '{t} {s} chans
   'hits-pop': '{t} chanson {s}', marvel: '{t} film Marvel', disney: '{t} film d’animation', animes: '{t} manga animé', foot: '{t} footballeur' };
 const pq = (p, [t, s = '']) => PQ[p.id].replace('{t}', t).replace('{s}', s).replace(/\s+/g, ' ').trim();
 const itemQ = (c, it) => { const p = PRESETS.find(x => x.id === c.preset); return p ? pq(p, [it.title, it.sub]) : ''; };
-function picHTML(q, title, extra = '') { const u = imgCache[q]; return u ? cover({ title, img: u }, extra) : `<div class="cover gen ${extra}" data-pic="${esc(q)}" style="--h:${hash(title) % 360}"><span>${esc(initials(title))}</span></div>`; }
+function picHTML(q, title, extra = '') { const u = imgCache[q]; return u ? cover({ title, img: u }, extra) : `<div class="cover gen ${extra}" data-pic="${esc(q)}" data-must="${esc(title)}" style="--h:${hash(title) % 360}"><span>${esc(initials(title))}</span></div>`; }
 function picFill() {
-  $$('[data-pic]').forEach(el => imgGet(el.dataset.pic).then(u => {
+  $$('[data-pic]').forEach(el => imgGet(el.dataset.pic, el.dataset.must).then(u => {
     if (u && el.isConnected) { el.style.backgroundImage = `url("${u}")`; el.classList.remove('gen'); el.textContent = ''; }
   }));
 }
 function presetsPrefetch() {   // photo de chaque playlist = photo de son premier élément
-  PRESETS.forEach(p => imgGet(pq(p, p.items[0])).then(u => { const l = $('#presetList'); if (u && l) l.innerHTML = presetsHTML(); }));
+  PRESETS.forEach(p => imgGet(pq(p, p.items[0]), p.items[0][0]).then(u => { const l = $('#presetList'); if (u && l) l.innerHTML = presetsHTML(); }));
+  Object.values(store.cols).filter(c => c.preset).forEach(presetFill);   // répare les photos déjà posées par l'ancienne version
 }
 let fillT;
-function presetFill(c) {   // met les photos sur les éléments de la collection, au fil de l'eau
-  c.items.filter(i => !i.img).forEach(it => imgGet(itemQ(c, it)).then(u => {
-    if (!u || it.img) return; it.img = u; clearTimeout(fillT);
+function presetFill(c) {   // met les photos (vérifiées) sur les éléments de la collection, au fil de l'eau
+  c.items.filter(i => !i.img || i.img.includes('wikimedia.org')).forEach(it => imgGet(itemQ(c, it), it.title).then(u => {
+    if (u === null || it.img === u) return; it.img = u; clearTimeout(fillT);
     fillT = setTimeout(() => { save(); renderHeader(); if (['items', 'tier'].includes(ui.tab) && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) render(); }, 700);
   }));
 }
@@ -127,16 +136,18 @@ Lil Wayne: Bruno Mars
 Bruno Mars: Mark Ronson, B.o.B, Cardi B, Travie McCoy
 `;
 const fbKey = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
-const FB_NAME = {}, FB_EDGES = new Map();
+const FB_NAME = {}, FB_EDGES = new Map(), FB_ROOTS = new Set();
 {
   const link = (a, b) => { (FB_EDGES.get(a) || FB_EDGES.set(a, new Set()).get(a)).add(b); };
-  FB_RAW.trim().split('\n').forEach(line => {
-    const [a, rest] = line.split(':'), A = a.trim(), ka = fbKey(A);
-    FB_NAME[ka] = A;
-    rest.split(',').forEach(b => { const B = b.trim(), kb = fbKey(B); FB_NAME[kb] = FB_NAME[kb] || B; link(ka, kb); link(kb, ka); });
-  });
+  const add = (A, list) => {
+    const ka = fbKey(A); FB_NAME[ka] = A; FB_ROOTS.add(ka);
+    list.forEach(B => { const kb = fbKey(B); if (!kb || kb === ka) return; FB_NAME[kb] = FB_NAME[kb] || B; link(ka, kb); link(kb, ka); });
+  };
+  FB_RAW.trim().split('\n').forEach(line => { const [a, rest] = line.split(':'); add(a.trim(), rest.split(',').map(s => s.trim())); });
+  // feats FR relevés dans MusicBrainz (fichier feats-fr.js, généré : rien n'y est inventé)
+  Object.entries(typeof FB_FR === 'object' ? FB_FR : {}).forEach(([a, list]) => add(a, list));
 }
-const FB_STARTERS = () => [...FB_EDGES].filter(([, s]) => s.size >= 3).map(([k]) => FB_NAME[k]);
+const FB_STARTERS = () => [...FB_ROOTS].filter(k => FB_EDGES.get(k)?.size >= 3).map(k => FB_NAME[k]);
 
 /* ---------- Vérification des feats : base MusicBrainz (gratuite, sans clé) ---------- */
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -265,7 +276,7 @@ function fbAct(a, m = {}) {
 function fbRoom() {
   if (typeof Peer === 'undefined') return toast('Multijoueur indisponible : PeerJS n’a pas pu se charger (vérifie ta connexion).');
   const name = fb.host.trim() || 'Hôte'; localStorage.setItem('versus.name', name);
-  Object.assign(fb, { phase: 'lobby', players: [{ pid: 'host', name, lives: fb.lives, connected: true }], conns: new Map(), msg: '', error: '', tries: 0, ready: false, winner: '' });
+  Object.assign(fb, { phase: 'lobby', players: [{ pid: 'host', name, lives: fb.lives, connected: true }], conns: new Map(), banned: new Set(), msg: '', error: '', tries: 0, ready: false, winner: '' });
   fbOpenPeer(); render();
 }
 function fbOpenPeer() {
@@ -283,6 +294,7 @@ function fbOnMsg(conn, m) {
   if (!fb.code || !m || typeof m !== 'object') return;
   if (m.t === 'join') {
     const pid = String(m.pid || '').slice(0, 40); if (!pid || pid === 'host') return;
+    if (fb.banned.has(pid)) return void conn.send({ t: 'full', msg: 'L’hôte t’a exclu du salon.' });
     let p = fb.players.find(x => x.pid === pid);
     if (!p) {
       if (fb.phase !== 'lobby') return void conn.send({ t: 'full', msg: 'La partie a déjà commencé.' });
@@ -300,6 +312,19 @@ function fbOnClose(conn) {
   fb.conns.delete(pid); const p = fb.players.find(x => x.pid === pid); if (p) p.connected = false;
   if (fb.phase === 'play' || fb.phase === 'seed') {
     if (fbCur()?.pid === pid) { fb.phase === 'play' ? fbLose('déconnecté') : fbNext(); } else fbCheckEnd();
+  }
+  fbSync();
+}
+// l'hôte exclut un joueur : prévenu, déconnecté, banni du salon ; en pleine partie il est éliminé
+function fbKick(pid) {
+  const p = fb.players.find(x => x.pid === pid); if (!p || pid === 'host') return;
+  fb.banned.add(pid);
+  const c = fb.conns.get(pid); fb.conns.delete(pid);
+  if (c) { try { c.send({ t: 'full', msg: 'L’hôte t’a exclu du salon.' }); } catch { } setTimeout(() => { try { c.close(); } catch { } }, 500); }
+  if (fb.phase === 'lobby') fb.players = fb.players.filter(x => x !== p);
+  else {
+    const cur = fbCur() === p; p.lives = 0; p.connected = false; fb.msg = `🚫 ${p.name} a été exclu.`;
+    if (fb.phase === 'play' || fb.phase === 'seed') cur ? fbNext() : fbCheckEnd();
   }
   fbSync();
 }
@@ -324,7 +349,7 @@ function fbJoin() {
     conn.on('open', () => conn.send({ t: 'join', pid: btPid(), name }));
     conn.on('data', m => {
       if (m?.t === 'state') { clearTimeout(to); fbc.busy = false; fbc.state = m.s; fbc.rx = Date.now(); render(); }
-      else if (m?.t === 'full') { clearTimeout(to); fail(m.msg); }
+      else if (m?.t === 'full') { clearTimeout(to); try { peer.destroy(); } catch { } fbc.state = null; fail(m.msg); }
     });
     conn.on('close', () => { if (fbc.on && fbc.state?.phase !== 'closed') fail('Connexion perdue avec le salon.'); });
   });
@@ -348,6 +373,7 @@ function featAction(action, a) {
     case 'fb-go': fbStartRoom(); return true;
     case 'fb-join': fbJoin(); return true;
     case 'fb-leave': fbLeave(); return true;
+    case 'fb-kick': fbKick(id); return true;
     case 'fb-copy': navigator.clipboard?.writeText(fbLink()).then(() => toast('Lien copié !'), () => toast(fbLink())); return true;
     case 'fb-rand': { const l = FB_STARTERS(), i = $('#fbGuess'); if (i) { i.value = l[Math.floor(Math.random() * l.length)]; i.focus(); } return true; }
     case 'fb-submit': {
@@ -370,7 +396,8 @@ const fbLink = () => location.origin + location.pathname.replace(/index\.html$/,
 /* ---------- Vues ---------- */
 const fbPills = (action, cur, vals, fmt) => vals.map(v => `<button class="${v === cur ? 'on' : ''}" data-action="${action}" data-id="${v}">${fmt(v)}</button>`).join('');
 const fbHearts = n => '♥'.repeat(Math.max(0, n)) || '✕';
-const fbDatalist = () => `<datalist id="fbList">${[...new Set(Object.values(FB_NAME))].sort().map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
+let fbDL = '';   // suggestions de saisie : les artistes reliés à au moins 2 autres (calculé une fois)
+const fbDatalist = () => fbDL || (fbDL = `<datalist id="fbList">${[...FB_EDGES].filter(([, s]) => s.size >= 2).map(([k]) => FB_NAME[k]).sort((a, b) => a.localeCompare(b, 'fr')).map(n => `<option value="${esc(n)}">`).join('')}</datalist>`);
 const artistQ = n => n + ' chanteur rappeur artiste';
 
 function featView() {
@@ -400,7 +427,7 @@ function featView() {
 
 function fbRoomHTML(s, me, admin) {
   const any = me === '*', mine = any || s.turn === me, cur = s.players.find(p => p.pid === s.turn), ph = s.phase;
-  const head = `<div class="fb-players">${s.players.map(q => `<div class="fb-p ${q.pid === s.turn && (ph === 'play' || ph === 'seed') ? 'on' : ''} ${q.lives <= 0 ? 'out' : ''}"><b>${esc(q.name)}${q.pid === me ? ' (toi)' : ''}${q.on === false ? ' · hors ligne' : ''}</b>${ph === 'lobby' ? '' : `<span>${fbHearts(q.lives)}</span>`}</div>`).join('')}</div>`;
+  const head = `<div class="fb-players">${s.players.map(q => `<div class="fb-p ${q.pid === s.turn && (ph === 'play' || ph === 'seed') ? 'on' : ''} ${q.lives <= 0 ? 'out' : ''}"><b>${esc(q.name)}${q.pid === me ? ' (toi)' : ''}${q.on === false ? ' · hors ligne' : ''}</b>${ph === 'lobby' ? '' : `<span>${fbHearts(q.lives)}</span>`}${admin && s.code && q.pid !== 'host' && q.on !== false ? `<button class="kick" data-action="fb-kick" data-id="${esc(q.pid)}" title="Exclure ${esc(q.name)}" aria-label="Exclure ${esc(q.name)}">✕</button>` : ''}</div>`).join('')}</div>`;
   const chain = `<div class="fb-chain">${s.first ? `<span class="fb-link start">${esc(s.first)}</span>` : ''}${s.chain.map(c => `<span class="fb-arrow">→</span><span class="fb-link" title="cité par ${esc(c.by)}">${esc(c.a)}</span>`).join('')}</div>`;
   const form = ph2 => `<form class="bt-form fb-form" onsubmit="event.preventDefault();featAction('fb-submit',{dataset:{}})">
     <input type="text" id="fbGuess" list="fbList" placeholder="${ph2}" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
@@ -489,4 +516,4 @@ document.addEventListener('keydown', e => {
     if (left >= 0 && tot) { bar.style.width = Math.min(100, left / tot * 100) + '%'; bar.classList.toggle('low', left < 5000); $('#fbSec').textContent = Math.ceil(left / 1000); }
   }, 200);
 }
-setTimeout(presetsPrefetch, 0);
+addEventListener('DOMContentLoaded', presetsPrefetch);   // après app.js (qui définit store)

@@ -693,3 +693,30 @@ button:focus-visible,select:focus-visible,summary:focus-visible{outline:2px soli
 .fb-pic span{font-size:36px}
 .fb-lobby .bt-code-card{margin-top:8px}
 .pre-row .lib-cov{border-radius:6px}
+
+/* ===== v17 : mode clair, installation, poignée des tiers ===== */
+/* Mode clair : on inverse les couleurs du site, puis on ré-inverse ce qui doit garder ses vraies couleurs
+   (pochettes, photos, couleurs des tiers, QR code).
+   ponytail: thème par inversion ; si une zone rend mal, lui donner une vraie palette claire. */
+html.light{filter:invert(1) hue-rotate(180deg);background:#fff}
+html.light :is(img,video,iframe,canvas,.cover,.tier-label,.av,.lv-qr){filter:invert(1) hue-rotate(180deg)}
+html:not(.light) .when-light{display:none}
+html.light .when-light{display:inline-flex}
+html.light .when-dark{display:none}
+.side-extra{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;padding-top:12px;border-top:1px solid #2a2a2a}
+.side-btn{display:inline-flex;align-items:center;gap:8px;padding:7px 12px;border-radius:99px;background:#2a2a2a;color:#fff;font-size:13px;font-weight:600}
+.side-btn span{display:inline-flex;align-items:center;gap:8px}
+.side-btn:hover{background:#3a3a3a}
+.side-btn .ic{width:16px;height:16px;fill:currentColor}
+.side-btn[hidden]{display:none}
+.tier-label .grip{position:absolute;top:5px;left:6px;cursor:grab;color:rgba(0,0,0,.45);line-height:0;padding:2px}
+.tier-label .grip:hover{color:#000}
+.tier-label .grip:active{cursor:grabbing}
+.tier-row.dragging{opacity:.4}
+.tier-row.t-before{box-shadow:inset 0 3px 0 #1ed760}
+.tier-row.t-after{box-shadow:inset 0 -3px 0 #1ed760}
+@media (max-width:899px){.side-extra{margin-top:8px;padding-top:8px}}
+
+/* v17 : bouton « exclure » de l'hôte */
+.kick{margin-left:4px;width:22px;height:22px;flex:none;border-radius:50%;border:0;padding:0;background:rgba(255,255,255,.1);color:inherit;font-size:11px;line-height:22px;cursor:pointer;opacity:.75}
+.kick:hover,.kick:focus-visible{background:#e22134;color:#fff;opacity:1}

@@ -176,11 +176,12 @@ function tierView() {
   if (!c.items.length) return '<div class="empty">Ajoute d’abord des éléments dans l’onglet 🎴 Éléments.</div>';
   return `
   <h2>Tier list</h2>
-  <p class="hint">Glisse les cartes dans un tier — ou touche une carte puis touche un tier (mobile). Clique sur le nom d’un tier pour le renommer.</p>
+  <p class="hint">Glisse les cartes dans un tier — ou touche une carte puis touche un tier (mobile). Clique sur une carte pour écouter le son, sur le nom d’un tier pour le renommer, et attrape la poignée en haut à gauche d’un tier (ou ▲ ▼) pour le déplacer.</p>
   <div class="tier-wrap">
     ${c.tiers.map(t => `
-      <div class="tier-row">
+      <div class="tier-row" data-trow="${t.id}">
         <div class="tier-label" style="background:${t.color}">
+          <span class="grip" draggable="true" data-tgrip="${t.id}" title="Glisser pour déplacer ce tier"><svg viewBox="0 0 10 16" width="10" height="16" fill="currentColor" aria-hidden="true"><circle cx="2" cy="2" r="1.6"/><circle cx="8" cy="2" r="1.6"/><circle cx="2" cy="8" r="1.6"/><circle cx="8" cy="8" r="1.6"/><circle cx="2" cy="14" r="1.6"/><circle cx="8" cy="14" r="1.6"/></svg></span>
           <div class="name" contenteditable="true" spellcheck="false" data-tname="${t.id}">${esc(t.name)}</div>
           <div class="tools">
             <button class="mini" data-action="tier-up" data-id="${t.id}" title="Monter ce tier">▲</button>
@@ -520,6 +521,15 @@ document.addEventListener('click', async e => {
     case 'b-tree': ui.showTree = !ui.showTree; render(); break;
     case 'b-reset': if (!c.bracket || await ask({ title: 'Abandonner ce tournoi ?', text: 'Les choix déjà faits seront perdus.', ok: 'Abandonner', danger: true })) { c.bracket = null; save(); render(); } break;
     case 'b-to-tier': bracketToTier(); break;
+    case 'theme': {
+      const light = document.documentElement.classList.toggle('light');
+      try { localStorage.setItem('versus.theme', light ? 'light' : 'dark'); } catch { }
+      $('meta[name=theme-color]').content = light ? '#ededed' : '#121212'; break;
+    }
+    case 'install':
+      if (installEvt) { installEvt.prompt(); installEvt = null; $('#installBtn').hidden = true; }
+      else toast('Sur iPhone : bouton Partager, puis « Sur l’écran d’accueil ».');
+      break;
     default: if (!spotifyAction(a.dataset.action, a) && !liveAction(a.dataset.action, a) && !featAction(a.dataset.action, a)) blindAction(a.dataset.action, a);
   }
 });
@@ -553,14 +563,36 @@ document.addEventListener('keydown', e => {
 });
 
 // drag & drop (tier list)
-let dragId = null;
+let dragId = null, dragTier = null;   // carte déplacée / ligne de tier déplacée (par sa poignée)
 document.addEventListener('dragstart', e => {
+  const g = e.target.closest?.('[data-tgrip]');
+  if (g) {
+    dragTier = g.dataset.tgrip; const row = g.closest('.tier-row'); row.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragTier); e.dataTransfer.setDragImage(row, 30, 30); return;
+  }
   const ch = e.target.closest?.('[data-chip]'); if (!ch) return;
   dragId = ch.dataset.chip; ch.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragId);
 });
-document.addEventListener('dragend', () => { dragId = null; $$('.dragging,.over').forEach(x => x.classList.remove('dragging', 'over')); });
-document.addEventListener('dragover', e => { const z = e.target.closest?.('[data-zone]'); if (z && dragId) { e.preventDefault(); $$('.over').forEach(x => x !== z && x.classList.remove('over')); z.classList.add('over'); } });
-document.addEventListener('drop', e => { const z = e.target.closest?.('[data-zone]'); if (z && dragId) { e.preventDefault(); placeItem(dragId, z.dataset.zone); dragId = null; } });
+document.addEventListener('dragend', () => { dragId = dragTier = null; $$('.dragging,.over,.t-before,.t-after').forEach(x => x.classList.remove('dragging', 'over', 't-before', 't-after')); });
+document.addEventListener('dragover', e => {
+  if (dragTier) {
+    const row = e.target.closest?.('[data-trow]'); if (!row) return;
+    e.preventDefault(); const r = row.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2;
+    $$('.t-before,.t-after').forEach(x => x.classList.remove('t-before', 't-after')); row.classList.add(after ? 't-after' : 't-before'); return;
+  }
+  const z = e.target.closest?.('[data-zone]'); if (z && dragId) { e.preventDefault(); $$('.over').forEach(x => x !== z && x.classList.remove('over')); z.classList.add('over'); }
+});
+document.addEventListener('drop', e => {
+  if (dragTier) {
+    const row = e.target.closest?.('[data-trow]'), id = dragTier; dragTier = null;
+    if (!row || row.dataset.trow === id) return;
+    e.preventDefault();
+    const c = col(), t = c.tiers.splice(c.tiers.findIndex(x => x.id === id), 1)[0];
+    c.tiers.splice(c.tiers.findIndex(x => x.id === row.dataset.trow) + (row.classList.contains('t-after') ? 1 : 0), 0, t);
+    save(); render(); return;
+  }
+  const z = e.target.closest?.('[data-zone]'); if (z && dragId) { e.preventDefault(); placeItem(dragId, z.dataset.zone); dragId = null; }
+});
 
 /* Démarrage : lien d'invitation (?join=CODE) → écran joueur ; retour de la connexion Spotify (?code=…) */
 {
@@ -569,3 +601,10 @@ document.addEventListener('drop', e => { const z = e.target.closest?.('[data-zon
   else if (v) setTimeout(() => lvJoin(v));   // lien / QR code d'un bracket en direct → écran spectateur
 }
 spotifyInit().finally(render);
+
+/* Application installable (écran d'accueil du téléphone / ordinateur) + fonctionne hors ligne une fois visitée */
+let installEvt = null;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('#installBtn').hidden = false; });
+addEventListener('appinstalled', () => { installEvt = null; $('#installBtn').hidden = true; });
+if (/iphone|ipad|ipod/i.test(navigator.userAgent) && !navigator.standalone) $('#installBtn').hidden = false;   // iOS : pas de bouton système, on explique
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
